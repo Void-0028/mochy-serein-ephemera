@@ -1,0 +1,22 @@
+{
+  "packId": "com.mochyy.pack.serein.ephemera",
+  "name": "Serein · Ephemera",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "description": "Direct Serein Ephemera source pack. Paste your own expiring Serein manifest URL in settings (no Cloudflare/proxy needed).",
+  "author": "Community",
+  "moduleApiVersion": 4,
+  "providers": [
+    {
+      "id": "serein-ephemera",
+      "name": "Serein · Ephemera",
+      "displayName": "Serein · Ephemera",
+      "description": "Streams audio directly from your personal Serein Ephemera addon link.",
+      "entryClass": "com.mochyy.mochymusic.module.sereinephemera.SereinEphemeraModule",
+      "capabilities": ["audio", "search"],
+      "defaultPriority": 85,
+      "requiresAccount": false,
+      "enabledByDefault": true
+    }
+  ]
+}

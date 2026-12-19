@@ -34,8 +34,8 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
     override val info = ModuleInfo(
         id = ID,
         name = "Serein · Ephemera",
-        version = "1.0.1",
-        description = "Direct Serein Ephemera source. Paste your expiring Serein manifest URL in settings.",
+        version = "1.0.2",
+        description = "Serein · Ephemera source pack. Paste your Serein manifest URL in settings.",
     )
 
     override val adds: Set<ModuleFeature> = setOf(ModuleFeature.AudioSource)
@@ -44,6 +44,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
 
     private lateinit var host: ModuleHost
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val jsonHeaders = mapOf("Accept" to "application/json")
 
     @Volatile
     private var fieldValues: Map<String, String> = emptyMap()
@@ -75,7 +76,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         val base = normalizeBaseUrl(setting(KEY_UPSTREAM_URL))
         if (base.isEmpty()) return AccountState.SignedOut
         return try {
-            val res = host.http(HttpRequest(url = "$base/manifest.json"))
+            val res = host.http(HttpRequest(url = "$base/manifest.json", headers = jsonHeaders))
             if (res.code in 200..299) {
                 val obj = json.parseToJsonElement(res.body.decodeToString()).jsonObject
                 val ver = obj["version"]?.jsonPrimitive?.content ?: "ok"
@@ -98,16 +99,17 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         ),
     )
 
+    // Matches Serein's exact manifest.json settings & option labels verbatim
     private val qualityOptions = listOf(
-        StreamOption("AUTO_LOSSLESS", "Best Available · Auto", "Picks the highest available quality"),
-        StreamOption("HI_RES_LOSSLESS", "Max · Hi-Res", "Up to 24-bit/192kHz lossless"),
-        StreamOption("DOLBY_ATMOS", "Dolby Atmos · Spatial", "Spatial audio when available"),
-        StreamOption("LOSSLESS", "High · Lossless", "16-bit/44.1kHz FLAC"),
-        StreamOption("HIGH", "Low · 320 kbps", "Standard high quality"),
+        StreamOption("AUTO_LOSSLESS", "Best Available · Auto", ""),
+        StreamOption("HI_RES_LOSSLESS", "Max · Hi-Res", ""),
+        StreamOption("DOLBY_ATMOS", "Dolby Atmos · Spatial", ""),
+        StreamOption("LOSSLESS", "High · Lossless", ""),
+        StreamOption("HIGH", "Low · 320 kbps", ""),
     )
 
     private val atmosOptions = listOf(
-        StreamOption("off", "Off", "Disable Dolby Atmos override"),
+        StreamOption("off", "Off", ""),
     )
 
     override val choices: List<ModuleChoice> = listOf(
@@ -115,7 +117,20 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         ModuleChoice(KEY_ATMOS, "Dolby Atmos", atmosOptions),
     )
 
-    override suspend fun resolve(track: TrackQuery, picks: Map<String, String>): ResolveResult {
+    override suspend fun resolve(track: TrackQuery, picks: Map<String, String>): ResolveResult =
+        resolveInternal(track, picks) { }
+
+    override suspend fun diagnose(
+        track: TrackQuery,
+        picks: Map<String, String>,
+        report: (DiagnosticStep) -> Unit,
+    ): ResolveResult = resolveInternal(track, picks, report)
+
+    private suspend fun resolveInternal(
+        track: TrackQuery,
+        picks: Map<String, String>,
+        report: (DiagnosticStep) -> Unit,
+    ): ResolveResult {
         val base = normalizeBaseUrl(setting(KEY_UPSTREAM_URL))
         if (base.isEmpty()) {
             return ResolveResult.NotFound("Paste your Serein manifest URL in module settings first.")
@@ -128,13 +143,20 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         if (query.isEmpty()) return ResolveResult.NotFound("Empty track query")
 
         val encodedQ = URLEncoder.encode(query, Charsets.UTF_8.name())
-        val searchRes = host.http(HttpRequest(url = "$base/search?q=$encodedQ"))
+        val searchRes = try {
+            host.http(HttpRequest(url = "$base/search?q=$encodedQ", headers = jsonHeaders))
+        } catch (t: Throwable) {
+            return ResolveResult.NotFound("Serein search error: ${t.message ?: t::class.simpleName}")
+        }
         if (searchRes.code !in 200..299) {
             return ResolveResult.NotFound("Serein search failed (HTTP ${searchRes.code})")
         }
 
-        val tracks = json.parseToJsonElement(searchRes.body.decodeToString()).jsonObject["tracks"]?.jsonArray
-            ?: return ResolveResult.NotFound("No tracks returned by Serein")
+        val tracks = try {
+            json.parseToJsonElement(searchRes.body.decodeToString()).jsonObject["tracks"]?.jsonArray
+        } catch (t: Throwable) {
+            return ResolveResult.NotFound("Invalid search JSON: ${t.message}")
+        } ?: return ResolveResult.NotFound("No tracks returned by Serein")
 
         val first = tracks.firstOrNull()?.jsonObject
             ?: return ResolveResult.NotFound("No matching track found on Serein")
@@ -149,12 +171,20 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         val quality = picks[KEY_QUALITY] ?: setting(KEY_QUALITY, "AUTO_LOSSLESS")
         val encodedId = URLEncoder.encode(trackId, Charsets.UTF_8.name())
         val encodedQuality = URLEncoder.encode(quality, Charsets.UTF_8.name())
-        val streamRes = host.http(HttpRequest(url = "$base/stream/$encodedId?quality=$encodedQuality"))
+        val streamRes = try {
+            host.http(HttpRequest(url = "$base/stream/$encodedId?quality=$encodedQuality", headers = jsonHeaders))
+        } catch (t: Throwable) {
+            return ResolveResult.NotFound("Serein stream error: ${t.message ?: t::class.simpleName}")
+        }
         if (streamRes.code !in 200..299) {
             return ResolveResult.NotFound("Serein stream failed (HTTP ${streamRes.code})")
         }
 
-        val streamObj = json.parseToJsonElement(streamRes.body.decodeToString()).jsonObject
+        val streamObj = try {
+            json.parseToJsonElement(streamRes.body.decodeToString()).jsonObject
+        } catch (t: Throwable) {
+            return ResolveResult.NotFound("Invalid stream JSON: ${t.message}")
+        }
         if (streamObj["encrypted"]?.jsonPrimitive?.booleanOrNull == true) {
             return ResolveResult.NotFound("Stream is encrypted")
         }
@@ -192,12 +222,6 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
             )
         )
     }
-
-    override suspend fun diagnose(
-        track: TrackQuery,
-        picks: Map<String, String>,
-        report: (DiagnosticStep) -> Unit,
-    ): ResolveResult = resolve(track, picks)
 
     private fun normalizeBaseUrl(raw: String): String {
         var value = raw.trim()

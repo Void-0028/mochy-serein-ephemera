@@ -1,0 +1,3 @@
+serein.gaury.dev
+tidal.com
+*.tidal.com

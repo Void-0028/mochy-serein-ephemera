@@ -1,6 +1,7 @@
 package com.mochyy.mochymusic.module.sereinephemera
 
 import com.mochyy.mochymusic.module.AccountState
+import com.mochyy.mochymusic.module.DiagnosticStep
 import com.mochyy.mochymusic.module.FieldKind
 import com.mochyy.mochymusic.module.HttpRequest
 import com.mochyy.mochymusic.module.MatchedTrack
@@ -15,7 +16,6 @@ import com.mochyy.mochymusic.module.ModuleInfo
 import com.mochyy.mochymusic.module.ResolveResult
 import com.mochyy.mochymusic.module.SourceModule
 import com.mochyy.mochymusic.module.SourceStream
-import com.mochyy.mochymusic.module.StreamDrm
 import com.mochyy.mochymusic.module.StreamFormat
 import com.mochyy.mochymusic.module.StreamOption
 import com.mochyy.mochymusic.module.TrackQuery
@@ -25,7 +25,6 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import java.net.URLEncoder
 
 class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleArt {
@@ -35,7 +34,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
     override val info = ModuleInfo(
         id = ID,
         name = "Serein · Ephemera",
-        version = "1.0.0",
+        version = "1.0.1",
         description = "Direct Serein Ephemera source. Paste your expiring Serein manifest URL in settings.",
     )
 
@@ -55,17 +54,17 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
 
     override fun onFields(values: Map<String, String>) {
         fieldValues = values
-        if (::host.isInitialized) {
-            values[KEY_UPSTREAM_URL]?.trim()?.let {
-                if (it.isNotEmpty()) host.storage.put(KEY_UPSTREAM_URL, it)
-            }
-        }
     }
 
-    private fun setting(key: String, fallback: String = ""): String =
-        fieldValues[key]?.takeIf { it.isNotBlank() }
-            ?: if (::host.isInitialized) host.storage.get(key)?.takeIf { it.isNotBlank() } else null
-            ?: fallback
+    private fun setting(key: String, fallback: String = ""): String {
+        val fromFields = fieldValues[key]?.takeIf { it.isNotBlank() }
+        if (fromFields != null) return fromFields
+        if (::host.isInitialized) {
+            val fromStorage = host.storage.get(key)?.takeIf { it.isNotBlank() }
+            if (fromStorage != null) return fromStorage
+        }
+        return fallback
+    }
 
     override fun accountState(): AccountState {
         val base = normalizeBaseUrl(setting(KEY_UPSTREAM_URL))
@@ -76,7 +75,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         val base = normalizeBaseUrl(setting(KEY_UPSTREAM_URL))
         if (base.isEmpty()) return AccountState.SignedOut
         return try {
-            val res = host.http.send(HttpRequest(url = "$base/manifest.json"))
+            val res = host.http(HttpRequest(url = "$base/manifest.json"))
             if (res.status in 200..299) {
                 val obj = json.parseToJsonElement(res.body).jsonObject
                 val ver = obj["version"]?.jsonPrimitive?.content ?: "ok"
@@ -122,11 +121,14 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
             return ResolveResult.NotFound("Paste your Serein manifest URL in module settings first.")
         }
 
-        val query = listOfNotNull(track.title, track.artist).joinToString(" ").trim()
+        val query = listOf(track.title, track.artists.firstOrNull().orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
         if (query.isEmpty()) return ResolveResult.NotFound("Empty track query")
 
         val encodedQ = URLEncoder.encode(query, Charsets.UTF_8.name())
-        val searchRes = host.http.send(HttpRequest(url = "$base/search?q=$encodedQ"))
+        val searchRes = host.http(HttpRequest(url = "$base/search?q=$encodedQ"))
         if (searchRes.status !in 200..299) {
             return ResolveResult.NotFound("Serein search failed (HTTP ${searchRes.status})")
         }
@@ -140,14 +142,14 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         val trackId = first["id"]?.jsonPrimitive?.content
             ?: return ResolveResult.NotFound("Missing track id")
         val title = first["title"]?.jsonPrimitive?.content ?: track.title
-        val artist = first["artist"]?.jsonPrimitive?.content ?: track.artist
+        val artist = first["artist"]?.jsonPrimitive?.content ?: track.artists.firstOrNull().orEmpty()
+        val album = first["album"]?.jsonPrimitive?.content.orEmpty()
         val durationSec = first["duration"]?.jsonPrimitive?.intOrNull ?: 0
-        val art = first["artworkURL"]?.jsonPrimitive?.content
 
         val quality = picks[KEY_QUALITY] ?: setting(KEY_QUALITY, "AUTO_LOSSLESS")
         val encodedId = URLEncoder.encode(trackId, Charsets.UTF_8.name())
         val encodedQuality = URLEncoder.encode(quality, Charsets.UTF_8.name())
-        val streamRes = host.http.send(HttpRequest(url = "$base/stream/$encodedId?quality=$encodedQuality"))
+        val streamRes = host.http(HttpRequest(url = "$base/stream/$encodedId?quality=$encodedQuality"))
         if (streamRes.status !in 200..299) {
             return ResolveResult.NotFound("Serein stream failed (HTTP ${streamRes.status})")
         }
@@ -158,30 +160,44 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         }
         val streamUrl = streamObj["url"]?.jsonPrimitive?.content
             ?: return ResolveResult.NotFound("Serein returned no stream URL")
-        val formatStr = streamObj["format"]?.jsonPrimitive?.content?.lowercase() ?: ""
+        val formatStr = streamObj["format"]?.jsonPrimitive?.content?.lowercase().orEmpty()
         val fmt = when {
             formatStr.contains("dash") || streamUrl.contains(".mpd") -> StreamFormat.Dash
             formatStr.contains("hls") || streamUrl.contains(".m3u8") -> StreamFormat.Hls
             else -> StreamFormat.Progressive
         }
+        val codec = streamObj["codec"]?.jsonPrimitive?.content
+        val qualityLabel = streamObj["quality"]?.jsonPrimitive?.content ?: quality
+        val sampleRateHz = streamObj["sampleRate"]?.jsonPrimitive?.intOrNull
+
+        val matched = MatchedTrack(
+            id = trackId,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationSec * 1000L,
+            confidence = 1.0,
+        )
 
         return ResolveResult.Found(
-            stream = SourceStream(
+            SourceStream(
                 url = streamUrl,
                 format = fmt,
-                drm = StreamDrm.None,
-                bitrateKbps = streamObj["bitrate"]?.jsonPrimitive?.longOrNull?.let { (it / 1000L).toInt() },
-                sampleRateHz = streamObj["sampleRate"]?.jsonPrimitive?.intOrNull,
-            ),
-            matched = MatchedTrack(
-                id = trackId,
-                title = title,
-                artist = artist,
-                durationMs = durationSec * 1000L,
-                artworkUrl = art,
-            ),
+                headers = emptyMap(),
+                sourceLabel = "Serein · Ephemera",
+                qualityLabel = qualityLabel,
+                matched = matched,
+                codec = codec,
+                sampleRateHz = sampleRateHz,
+            )
         )
     }
+
+    override suspend fun diagnose(
+        track: TrackQuery,
+        picks: Map<String, String>,
+        report: (DiagnosticStep) -> Unit,
+    ): ResolveResult = resolve(track, picks)
 
     private fun normalizeBaseUrl(raw: String): String {
         var value = raw.trim()

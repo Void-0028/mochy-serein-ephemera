@@ -76,8 +76,8 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         if (base.isEmpty()) return AccountState.SignedOut
         return try {
             val res = host.http(HttpRequest(url = "$base/manifest.json"))
-            if (res.status in 200..299) {
-                val obj = json.parseToJsonElement(res.body).jsonObject
+            if (res.code in 200..299) {
+                val obj = json.parseToJsonElement(res.body.decodeToString()).jsonObject
                 val ver = obj["version"]?.jsonPrimitive?.content ?: "ok"
                 AccountState.SignedIn("Connected · $ver")
             } else {
@@ -129,11 +129,11 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
 
         val encodedQ = URLEncoder.encode(query, Charsets.UTF_8.name())
         val searchRes = host.http(HttpRequest(url = "$base/search?q=$encodedQ"))
-        if (searchRes.status !in 200..299) {
-            return ResolveResult.NotFound("Serein search failed (HTTP ${searchRes.status})")
+        if (searchRes.code !in 200..299) {
+            return ResolveResult.NotFound("Serein search failed (HTTP ${searchRes.code})")
         }
 
-        val tracks = json.parseToJsonElement(searchRes.body).jsonObject["tracks"]?.jsonArray
+        val tracks = json.parseToJsonElement(searchRes.body.decodeToString()).jsonObject["tracks"]?.jsonArray
             ?: return ResolveResult.NotFound("No tracks returned by Serein")
 
         val first = tracks.firstOrNull()?.jsonObject
@@ -150,11 +150,11 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
         val encodedId = URLEncoder.encode(trackId, Charsets.UTF_8.name())
         val encodedQuality = URLEncoder.encode(quality, Charsets.UTF_8.name())
         val streamRes = host.http(HttpRequest(url = "$base/stream/$encodedId?quality=$encodedQuality"))
-        if (streamRes.status !in 200..299) {
-            return ResolveResult.NotFound("Serein stream failed (HTTP ${streamRes.status})")
+        if (streamRes.code !in 200..299) {
+            return ResolveResult.NotFound("Serein stream failed (HTTP ${streamRes.code})")
         }
 
-        val streamObj = json.parseToJsonElement(streamRes.body).jsonObject
+        val streamObj = json.parseToJsonElement(streamRes.body.decodeToString()).jsonObject
         if (streamObj["encrypted"]?.jsonPrimitive?.booleanOrNull == true) {
             return ResolveResult.NotFound("Stream is encrypted")
         }
@@ -176,7 +176,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
             artist = artist,
             album = album,
             durationMs = durationSec * 1000L,
-            confidence = 1.0,
+            confidence = 1.0f,
         )
 
         return ResolveResult.Found(

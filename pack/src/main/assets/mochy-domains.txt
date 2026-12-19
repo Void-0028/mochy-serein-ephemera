@@ -1,3 +1,10 @@
 serein.gaury.dev
 tidal.com
+manifest.tidal.com
+im-fa.manifest.tidal.com
+sp-pr-cf.audio.tidal.com
+lgf.audio.tidal.com
+ab-pr-cf.audio.tidal.com
+resources.tidal.com
+api.tidal.com
 *.tidal.com

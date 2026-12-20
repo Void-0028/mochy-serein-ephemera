@@ -34,7 +34,7 @@ class SereinEphemeraModule : SourceModule, ModuleFields, ModuleIdentity, ModuleA
     override val info = ModuleInfo(
         id = ID,
         name = "Serein · Ephemera",
-        version = "1.0.2",
+        version = "1.0.3",
         description = "Serein · Ephemera source pack. Paste your Serein manifest URL in settings.",
     )
 
